@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: pricewatch
+    runtime: node
+    plan: free
+    buildCommand: npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DEMO_MODE
+        value: "false"
+      - key: USE_IN_MEMORY_DB
+        value: "false"
+      - key: SCHEDULER_ENABLED
+        value: "true"
+      - key: PRICE_CHECK_INTERVAL_MINUTES
+        value: "60"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_SECRET
+        generateValue: true
+      - key: MONGODB_URI
+        sync: false
+      - key: SERPAPI_KEY
+        sync: false
+      - key: AMAZON_ACCESS_KEY
+        sync: false
+      - key: AMAZON_SECRET_KEY
+        sync: false
+      - key: AMAZON_PARTNER_TAG
+        sync: false
+      - key: EMAIL_ENABLED
+        value: "false"
+      - key: EMAIL_HOST
+        value: smtp.gmail.com
+      - key: EMAIL_PORT
+        value: "587"
+      - key: EMAIL_USER
+        sync: false
+      - key: EMAIL_PASS
+        sync: false

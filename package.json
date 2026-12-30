@@ -1,0 +1,18 @@
+{
+  "name": "pricewatch",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PriceWatch - Multi-store e-commerce price comparison, tracking, and alerts",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "build": "npm --prefix server install && npm --prefix client install --include=dev && npm --prefix client run build",
+    "start": "node server/src/index.js",
+    "test": "npm --prefix server test",
+    "seed": "npm --prefix server run seed",
+    "seed:reset": "npm --prefix server run seed:reset"
+  }
+}
