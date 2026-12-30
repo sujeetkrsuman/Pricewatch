@@ -247,8 +247,8 @@ export default function DashboardPage() {
               <Link to="/alerts" className="flex items-center gap-2 text-sm text-slate-700 hover:text-primary-600 py-1.5 transition-colors">
                 <AlertTriangle className="w-4 h-4" /> Manage alerts
               </Link>
-              <Link to="/admin" className="flex items-center gap-2 text-sm text-slate-700 hover:text-primary-600 py-1.5 transition-colors">
-                <Activity className="w-4 h-4" /> Admin diagnostics
+              <Link to="/tracked" className="flex items-center gap-2 text-sm text-slate-700 hover:text-primary-600 py-1.5 transition-colors">
+                <BookmarkCheck className="w-4 h-4" /> My tracked products
               </Link>
             </div>
           </div>

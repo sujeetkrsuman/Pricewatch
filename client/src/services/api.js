@@ -89,7 +89,10 @@ export const notificationsAPI = {
 // ─── Price Checks ─────────────────────────────────────────────────────────── 
 export const priceCheckAPI = {
   trigger: (listingId) => api.post(`/price-check/${listingId}`),
-  getStatus: () => api.get('/price-check/status'),
+  getStatus: (adminSecret) =>
+    api.get('/admin/status', {
+      headers: adminSecret ? { 'x-admin-secret': adminSecret } : undefined,
+    }),
 };
 
 // ─── Dashboard ────────────────────────────────────────────────────────────── 
@@ -99,9 +102,12 @@ export const dashboardAPI = {
 
 // ─── Import ───────────────────────────────────────────────────────────────── 
 export const importAPI = {
-  uploadCSV: (formData) =>
+  uploadCSV: (formData, adminSecret) =>
     api.post('/import/historical-prices', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
+      headers: {
+        'Content-Type': 'multipart/form-data',
+        ...(adminSecret ? { 'x-admin-secret': adminSecret } : {}),
+      },
     }),
 };
 

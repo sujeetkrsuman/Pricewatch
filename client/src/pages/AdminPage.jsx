@@ -1,7 +1,7 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Activity, Database, RefreshCw, Upload, CheckCircle,
-  XCircle, Mail, ChevronDown, ChevronUp, Cpu
+  XCircle, Mail, ChevronDown, ChevronUp, Cpu, Lock, LogOut
 } from 'lucide-react';
 import { priceCheckAPI, importAPI } from '../services/api';
 import { useToast } from '../context/ToastContext';
@@ -32,25 +32,74 @@ function Section({ title, icon: Icon, children, defaultOpen = true }) {
   );
 }
 
+const ADMIN_SESSION_KEY = 'pw_admin_secret';
+
 export default function AdminPage() {
   const { addToast } = useToast();
   const fileRef = useRef(null);
 
+  const [adminSecret, setAdminSecret] = useState(() => {
+    try { return sessionStorage.getItem(ADMIN_SESSION_KEY) || ''; } catch { return ''; }
+  });
+  const [secretInput, setSecretInput] = useState('');
+  const [unlocking, setUnlocking]     = useState(false);
+  const [authError, setAuthError]     = useState('');
+
   const [status, setStatus] = useState(null);
-  const [statusLoading, setStatusLoading] = useState(true);
+  const [statusLoading, setStatusLoading] = useState(false);
   const [csvFile, setCsvFile] = useState(null);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState(null);
 
-  const loadStatus = () => {
+  const loadStatus = useCallback(async (secretToUse = adminSecret) => {
+    if (!secretToUse) return;
     setStatusLoading(true);
-    priceCheckAPI.getStatus()
-      .then((res) => setStatus(res.data.data || res.data))
-      .catch(() => setStatus(null))
-      .finally(() => setStatusLoading(false));
+    try {
+      const res = await priceCheckAPI.getStatus(secretToUse);
+      setStatus(res.data.data || res.data);
+      setAuthError('');
+    } catch (err) {
+      setStatus(null);
+      setAdminSecret('');
+      try { sessionStorage.removeItem(ADMIN_SESSION_KEY); } catch { /* ignore */ }
+      setAuthError(err.message || 'Invalid admin secret.');
+    } finally {
+      setStatusLoading(false);
+    }
+  }, [adminSecret]);
+
+  useEffect(() => {
+    if (adminSecret) {
+      loadStatus(adminSecret);
+    }
+  }, [adminSecret, loadStatus]);
+
+  const handleUnlock = async (e) => {
+    e.preventDefault();
+    const trimmed = secretInput.trim();
+    if (!trimmed) return;
+    setUnlocking(true);
+    setAuthError('');
+    try {
+      const res = await priceCheckAPI.getStatus(trimmed);
+      try { sessionStorage.setItem(ADMIN_SESSION_KEY, trimmed); } catch { /* ignore */ }
+      setAdminSecret(trimmed);
+      setStatus(res.data.data || res.data);
+      setSecretInput('');
+      addToast('Admin diagnostics unlocked.', 'success');
+    } catch (err) {
+      setAuthError(err.message || 'Invalid admin secret.');
+    } finally {
+      setUnlocking(false);
+    }
   };
 
-  useEffect(() => { loadStatus(); }, []);
+  const handleLock = () => {
+    setAdminSecret('');
+    setStatus(null);
+    setImportResult(null);
+    try { sessionStorage.removeItem(ADMIN_SESSION_KEY); } catch { /* ignore */ }
+  };
 
   const handleImport = async () => {
     if (!csvFile) { addToast('Select a CSV file first', 'error'); return; }
@@ -59,7 +108,7 @@ export default function AdminPage() {
     try {
       const fd = new FormData();
       fd.append('file', csvFile);
-      const res = await importAPI.uploadCSV(fd);
+      const res = await importAPI.uploadCSV(fd, adminSecret);
       setImportResult(res.data);
       addToast(`Import complete: ${res.data.data?.accepted ?? 0} accepted`, 'success');
     } catch (err) {
@@ -70,21 +119,69 @@ export default function AdminPage() {
     }
   };
 
+  if (!adminSecret) {
+    return (
+      <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center py-12 px-4">
+        <div className="card p-8 w-full max-w-md animate-slide-up">
+          <div className="w-12 h-12 rounded-xl bg-slate-900 text-white flex items-center justify-center mx-auto mb-5">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-display font-bold text-slate-900 text-center mb-1">
+            Admin Access Required
+          </h1>
+          <p className="text-sm text-slate-500 text-center mb-6">
+            Enter your configured <code className="bg-slate-100 px-1.5 py-0.5 rounded text-xs">ADMIN_SECRET</code> to view diagnostics.
+          </p>
+
+          {authError && (
+            <div className="mb-4 px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
+              {authError}
+            </div>
+          )}
+
+          <form onSubmit={handleUnlock} className="space-y-4">
+            <div>
+              <label className="form-label" htmlFor="admin-secret-input">Admin Secret</label>
+              <input
+                id="admin-secret-input"
+                type="password"
+                required
+                value={secretInput}
+                onChange={(e) => setSecretInput(e.target.value)}
+                placeholder="Enter ADMIN_SECRET"
+                className="form-input"
+                autoFocus
+              />
+            </div>
+            <button type="submit" disabled={unlocking || !secretInput.trim()} className="btn-primary w-full">
+              {unlocking ? 'Verifying…' : 'Unlock Admin Panel'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   const scheduler = status?.scheduler;
   const db = status?.database;
 
   return (
     <div className="page-container page-section">
-      <div className="mb-6">
-        <h1 className="section-title mb-1">Admin Diagnostics</h1>
-        <p className="section-subtitle">System health, API integrations, scheduler status, and CSV import tools.</p>
+      <div className="flex items-center justify-between gap-4 mb-6">
+        <div>
+          <h1 className="section-title mb-1">Admin Diagnostics</h1>
+          <p className="section-subtitle">System health, API integrations, scheduler status, and CSV import tools.</p>
+        </div>
+        <button onClick={handleLock} className="btn-secondary btn-sm">
+          <LogOut className="w-3.5 h-3.5" /> Lock
+        </button>
       </div>
 
       <div className="space-y-4">
         {/* System status */}
         <Section title="System Status" icon={Activity}>
           <div className="flex justify-end mb-3">
-            <button onClick={loadStatus} disabled={statusLoading} className="btn-ghost btn-sm">
+            <button onClick={() => loadStatus()} disabled={statusLoading} className="btn-ghost btn-sm">
               <RefreshCw className={`w-3.5 h-3.5 ${statusLoading ? 'animate-spin' : ''}`} />
               Refresh
             </button>

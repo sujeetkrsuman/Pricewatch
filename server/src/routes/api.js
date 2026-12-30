@@ -33,12 +33,12 @@ const importLimit = rateLimit({
 // Admin/diagnostics routes (protected by admin secret)
 router.get('/admin/status', requireAdmin, getPriceCheckStatus);
 
-// Price check routes (user or guest)
+// Price check routes
 router.post('/price-check/:listingId', authenticateOrGuest, priceCheckLimit, triggerManualPriceCheck);
-router.get('/price-check/status', authenticateOrGuest, getPriceCheckStatus);
+router.get('/price-check/status', requireAdmin, getPriceCheckStatus);
 
-// CSV import (user or guest + rate limited)
-router.post('/import/historical-prices', authenticateOrGuest, importLimit, uploadCSVMiddleware, importHistoricalPrices);
+// CSV import (admin-only + rate limited)
+router.post('/import/historical-prices', requireAdmin, importLimit, uploadCSVMiddleware, importHistoricalPrices);
 
 // Dashboard stats
 router.get('/dashboard/stats', authenticateOrGuest, getDashboardStats);

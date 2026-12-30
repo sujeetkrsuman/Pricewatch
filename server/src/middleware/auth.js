@@ -136,13 +136,31 @@ export async function authenticate(req, res, next) {
 }
 
 export function requireAdmin(req, res, next) {
+  if (config.isProduction && !process.env.ADMIN_SECRET) {
+    return res.status(403).json({
+      success: false,
+      message: 'Admin access is disabled until ADMIN_SECRET is configured in environment variables.',
+    });
+  }
+
   const adminSecret = req.headers['x-admin-secret'];
-  if (!adminSecret || adminSecret !== config.adminSecret) {
+  const expected = config.adminSecret || '';
+  if (typeof adminSecret !== 'string' || !expected) {
     return res.status(403).json({
       success: false,
       message: 'Admin access required.',
     });
   }
+
+  const a = Buffer.from(adminSecret);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(403).json({
+      success: false,
+      message: 'Admin access required.',
+    });
+  }
+
   next();
 }
 
