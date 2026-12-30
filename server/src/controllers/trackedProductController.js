@@ -4,10 +4,15 @@ import StoreListing from '../models/StoreListing.js';
 import PriceAlert from '../models/PriceAlert.js';
 import PriceHistory from '../models/PriceHistory.js';
 import { body } from 'express-validator';
+import { isDbConnected } from '../config/database.js';
+import { ephemGetTracked, ephemTrackProduct, ephemGetProduct } from '../services/ephemeralStore.js';
 
 // GET /api/tracked-products
 export async function getTrackedProducts(req, res, next) {
   try {
+    if (!isDbConnected()) {
+      return res.json({ success: true, data: { trackedProducts: ephemGetTracked(req.user._id) } });
+    }
     const trackedProducts = await TrackedProduct.find({ userId: req.user._id })
       .populate('productId')
       .populate('storeListingId')
@@ -48,6 +53,19 @@ export const addTrackedProductValidators = [
 export async function addTrackedProduct(req, res, next) {
   try {
     const { productId, storeListingId, targetPrice } = req.body;
+
+    if (!isDbConnected()) {
+      const ephem = ephemGetProduct(productId);
+      if (!ephem) {
+        return res.status(404).json({ success: false, message: 'Product not found' });
+      }
+      const tp = ephemTrackProduct({ userId: req.user._id, productId, storeListingId, targetPrice });
+      return res.status(201).json({
+        success: true,
+        message: 'Product added to tracking list',
+        data: { trackedProduct: tp },
+      });
+    }
 
     // Verify product exists
     const product = await Product.findById(productId);

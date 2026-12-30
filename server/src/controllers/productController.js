@@ -9,12 +9,41 @@ import { parseEcommerceUrl, resolveShortProductUrl } from '../utils/urlParser.js
 import { getProvider, amazonProvider, flipkartProvider, serpApiProvider, PROVIDER_STATUS } from '../providers/storeProviders.js';
 import { fetchPublicLinkPreview } from '../services/linkPreviewService.js';
 import { getCatalogSuggestions, buildStoreSearchLinks } from '../utils/searchSuggestions.js';
+import { isDbConnected } from '../config/database.js';
+import {
+  ephemUpsertProduct,
+  ephemUpsertListing,
+  ephemRecordObservation,
+  ephemGetProduct,
+  ephemGetHistory,
+  ephemSearch,
+  ephemGetAllProducts,
+  ephemTrackProduct,
+} from '../services/ephemeralStore.js';
 
 // GET /api/products
 export async function getProducts(req, res, next) {
   try {
     const { page = 1, limit = 20, category, store, sort = '-createdAt' } = req.query;
     const skip = (parseInt(page) - 1) * parseInt(limit);
+
+    if (!isDbConnected()) {
+      const all = ephemGetAllProducts()
+        .filter((p) => !category || p.category === category)
+        .map((p) => ({
+          ...p,
+          listings: store ? p.listings.filter((l) => l.store === store) : p.listings,
+        }))
+        .filter((p) => !store || p.listings.length > 0);
+      const paged = all.slice(skip, skip + parseInt(limit));
+      return res.json({
+        success: true,
+        data: {
+          products: paged,
+          pagination: { page: parseInt(page), limit: parseInt(limit), total: all.length, pages: Math.ceil(all.length / parseInt(limit)) },
+        },
+      });
+    }
 
     const productQuery = {};
     if (category) productQuery.category = category;
@@ -88,11 +117,19 @@ export async function getProductSuggestions(req, res, next) {
       return res.json({ success: true, data: { products: [], queries: [] } });
     }
 
-    const dbProducts = await Product.find(buildTokenRegexQuery(q)).limit(6).lean();
-    const dbProductIds = dbProducts.map((p) => p._id);
-    const dbListings = dbProductIds.length
-      ? await StoreListing.find({ productId: { $in: dbProductIds } }).lean()
-      : [];
+    let dbProducts = [];
+    let dbListings = [];
+    if (isDbConnected()) {
+      dbProducts = await Product.find(buildTokenRegexQuery(q)).limit(6).lean();
+      const dbProductIds = dbProducts.map((p) => p._id);
+      dbListings = dbProductIds.length
+        ? await StoreListing.find({ productId: { $in: dbProductIds } }).lean()
+        : [];
+    } else {
+      const ephem = ephemSearch(q);
+      dbProducts = ephem.products.slice(0, 6);
+      dbListings = ephem.listings;
+    }
 
     const listingsByPid = {};
     for (const l of dbListings) {
@@ -159,16 +196,25 @@ export async function searchProducts(req, res, next) {
     const skip = (parseInt(page) - 1) * parseInt(limit);
     const trimmedQ = q.trim();
 
-    const productQuery = buildTokenRegexQuery(trimmedQ);
-    if (category) productQuery.category = category;
+    let products = [];
+    let listings = [];
 
-    const products = await Product.find(productQuery).lean();
-    const productIds = products.map((p) => p._id);
+    if (isDbConnected()) {
+      const productQuery = buildTokenRegexQuery(trimmedQ);
+      if (category) productQuery.category = category;
 
-    const listingQuery = { productId: { $in: productIds } };
-    if (store) listingQuery.store = store;
+      products = await Product.find(productQuery).lean();
+      const productIds = products.map((p) => p._id);
 
-    let listings = await StoreListing.find(listingQuery).lean();
+      const listingQuery = { productId: { $in: productIds } };
+      if (store) listingQuery.store = store;
+
+      listings = await StoreListing.find(listingQuery).lean();
+    } else {
+      const ephem = ephemSearch(trimmedQ, store || '');
+      products = ephem.products;
+      listings = ephem.listings;
+    }
 
     // On page 1, query configured live providers across multiple stores in parallel
     if (parseInt(page, 10) === 1) {
@@ -218,7 +264,9 @@ export async function searchProducts(req, res, next) {
             .map((l) => l.productId)
             .filter((pid) => !existingProductIds.has(pid.toString()));
           if (newProductIds.length > 0) {
-            const freshProducts = await Product.find({ _id: { $in: newProductIds } }).lean();
+            const freshProducts = isDbConnected()
+              ? await Product.find({ _id: { $in: newProductIds } }).lean()
+              : newProductIds.map((pid) => ephemGetProduct(pid)).filter(Boolean);
             products.push(...freshProducts);
           }
         }
@@ -295,6 +343,14 @@ export async function searchProducts(req, res, next) {
 // GET /api/products/:id
 export async function getProductById(req, res, next) {
   try {
+    if (!isDbConnected()) {
+      const ephem = ephemGetProduct(req.params.id);
+      if (!ephem) {
+        return res.status(404).json({ success: false, message: 'Product not found' });
+      }
+      return res.json({ success: true, data: { product: ephem } });
+    }
+
     const product = await Product.findById(req.params.id).lean();
     if (!product) {
       return res.status(404).json({ success: false, message: 'Product not found' });
@@ -315,14 +371,33 @@ export async function getProductById(req, res, next) {
 export async function getProductHistory(req, res, next) {
   try {
     const { range = '30d', store, listingId } = req.query;
+    const rangeDays = parseRange(range);
+    const from = new Date(Date.now() - rangeDays * 24 * 60 * 60 * 1000);
+
+    if (!isDbConnected()) {
+      const ephem = ephemGetProduct(req.params.id);
+      if (!ephem) {
+        return res.status(404).json({ success: false, message: 'Product not found' });
+      }
+      const filteredListings = ephem.listings.filter(
+        (l) => (!store || l.store === store) && (!listingId || l._id === listingId)
+      );
+      let totalObs = 0;
+      const listingHistories = filteredListings.map((l) => {
+        const obs = ephemGetHistory(l._id, from);
+        totalObs += obs.length;
+        return { listing: l, observations: obs, analytics: calculatePriceAnalytics(obs) };
+      });
+      return res.json({
+        success: true,
+        data: { product: ephem, range, rangeDays, from, listingHistories, totalObservations: totalObs },
+      });
+    }
 
     const product = await Product.findById(req.params.id).lean();
     if (!product) {
       return res.status(404).json({ success: false, message: 'Product not found' });
     }
-
-    const rangeDays = parseRange(range);
-    const from = new Date(Date.now() - rangeDays * 24 * 60 * 60 * 1000);
 
     const listingQuery = { productId: product._id };
     if (store) listingQuery.store = store;
@@ -374,12 +449,23 @@ export async function getProductHistory(req, res, next) {
 // GET /api/products/:id/compare
 export async function compareProductPrices(req, res, next) {
   try {
-    const product = await Product.findById(req.params.id).lean();
-    if (!product) {
-      return res.status(404).json({ success: false, message: 'Product not found' });
-    }
+    let product = null;
+    let listings = [];
 
-    const listings = await StoreListing.find({ productId: product._id }).lean();
+    if (!isDbConnected()) {
+      const ephem = ephemGetProduct(req.params.id);
+      if (!ephem) {
+        return res.status(404).json({ success: false, message: 'Product not found' });
+      }
+      product = ephem;
+      listings = ephem.listings;
+    } else {
+      product = await Product.findById(req.params.id).lean();
+      if (!product) {
+        return res.status(404).json({ success: false, message: 'Product not found' });
+      }
+      listings = await StoreListing.find({ productId: product._id }).lean();
+    }
 
     const staleThresholdMs = 24 * 60 * 60 * 1000; // 24h
     const now = Date.now();
@@ -432,6 +518,36 @@ async function upsertLiveCatalogItem(item, defaultStore = 'amazon_in') {
         : undefined;
 
   if (!item?.title && !externalId) return null;
+
+  if (!isDbConnected()) {
+    const prod = ephemUpsertProduct({
+      name: item.title || `${store} Product (${externalId})`,
+      brand: item.brand,
+      imageUrl: item.imageUrl,
+    });
+    const lst = ephemUpsertListing({
+      productId: prod._id,
+      store,
+      storeDomain,
+      productUrl: item.productUrl,
+      externalProductId: externalId,
+      currentPrice: item.price,
+      currency: item.currency || 'INR',
+      availability: item.inStock === false ? 'out_of_stock' : item.inStock === true ? 'in_stock' : 'unknown',
+      dataSource: 'api',
+      dataStatus: item.price !== null ? 'fresh' : 'unverified',
+    });
+    if (item.price !== null) {
+      ephemRecordObservation({
+        storeListingId: lst._id,
+        productId: prod._id,
+        price: item.price,
+        currency: item.currency || 'INR',
+        source: 'api',
+      });
+    }
+    return lst;
+  }
 
   let listing = externalId
     ? await StoreListing.findOne({ store, externalProductId: externalId })
@@ -569,17 +685,19 @@ export async function lookupOrTrackProductByUrl(req, res, next) {
 
     // Match existing listing by externalProductId first, then by normalized URL prefix
     let listing = null;
-    if (parsed.externalProductId) {
-      listing = await StoreListing.findOne({
-        store: parsed.store,
-        externalProductId: parsed.externalProductId,
-      });
-    }
-    if (!listing) {
-      const baseWithoutQuery = parsed.normalizedUrl.split('?')[0];
-      listing = await StoreListing.findOne({
-        productUrl: { $regex: `^${escapeRegex(baseWithoutQuery)}/?(\\?.*)?$`, $options: 'i' },
-      });
+    if (isDbConnected()) {
+      if (parsed.externalProductId) {
+        listing = await StoreListing.findOne({
+          store: parsed.store,
+          externalProductId: parsed.externalProductId,
+        });
+      }
+      if (!listing) {
+        const baseWithoutQuery = parsed.normalizedUrl.split('?')[0];
+        listing = await StoreListing.findOne({
+          productUrl: { $regex: `^${escapeRegex(baseWithoutQuery)}/?(\\?.*)?$`, $options: 'i' },
+        });
+      }
     }
 
     let product = null;
@@ -625,6 +743,78 @@ export async function lookupOrTrackProductByUrl(req, res, next) {
 
     if (!providerMessage && liveLookupStatus === PROVIDER_STATUS.NOT_CONFIGURED && liveDetails?.price == null) {
       providerMessage = `${provider.displayName} live price API is not configured in .env. Enter the observed price manually or add API keys.`;
+    }
+
+    // Stateless / ephemeral mode when MongoDB is not connected (e.g. Vercel without MONGODB_URI)
+    if (!isDbConnected()) {
+      const finalName = productName && productName.trim().length >= 2
+        ? productName.trim()
+        : (liveDetails?.title || parsed.inferredName);
+      const effectivePrice = parsedPrice !== null ? parsedPrice : (liveDetails?.price ?? null);
+      const parsedTarget = targetPrice !== undefined && targetPrice !== null && targetPrice !== ''
+        ? Number(targetPrice)
+        : null;
+
+      const prod = ephemUpsertProduct({
+        id: targetProductId || undefined,
+        name: finalName,
+        brand: liveDetails?.brand,
+        imageUrl: liveDetails?.imageUrl,
+      });
+
+      const lst = ephemUpsertListing({
+        productId: prod._id,
+        store: parsed.store,
+        storeDomain: parsed.storeDomain,
+        productUrl: liveDetails?.productUrl || parsed.normalizedUrl,
+        externalProductId: parsed.externalProductId,
+        currentPrice: effectivePrice,
+        currency: liveDetails?.currency || 'INR',
+        availability: liveDetails?.inStock === false ? 'out_of_stock' : liveDetails?.inStock === true ? 'in_stock' : 'unknown',
+        dataSource: liveLookupStatus === PROVIDER_STATUS.SUCCESS ? 'api' : 'manual_import',
+        dataStatus: effectivePrice !== null ? 'fresh' : 'unverified',
+      });
+
+      if (effectivePrice !== null) {
+        ephemRecordObservation({
+          storeListingId: lst._id,
+          productId: prod._id,
+          price: effectivePrice,
+          currency: liveDetails?.currency || 'INR',
+          source: liveLookupStatus === PROVIDER_STATUS.SUCCESS ? 'api' : 'manual_import',
+        });
+      }
+
+      const trackedProduct = autoTrack && req.user
+        ? ephemTrackProduct({
+            userId: req.user._id,
+            productId: prod._id,
+            storeListingId: lst._id,
+            targetPrice: Number.isFinite(parsedTarget) ? parsedTarget : null,
+          })
+        : null;
+
+      const observations = ephemGetHistory(lst._id);
+      const analytics = calculatePriceAnalytics(observations);
+
+      return res.status(201).json({
+        success: true,
+        message: liveDetails?.price != null
+          ? `Live price fetched: ₹${liveDetails.price.toLocaleString('en-IN')}.`
+          : 'Product loaded. Add MONGODB_URI in environment variables for permanent history.',
+        data: {
+          found: false,
+          created: true,
+          ephemeral: true,
+          liveLookupStatus,
+          providerMessage,
+          product: prod,
+          listing: lst,
+          trackedProduct,
+          historyCount: observations.length,
+          analytics,
+        },
+      });
     }
 
     if (listing) {
@@ -790,6 +980,21 @@ export async function addManualObservation(req, res, next) {
     const obsDate = observedAt ? new Date(observedAt) : new Date();
     if (Number.isNaN(obsDate.getTime()) || obsDate.getTime() > Date.now() + 60_000) {
       return res.status(400).json({ success: false, message: 'Observation date must be a valid date not in the future.' });
+    }
+
+    if (!isDbConnected()) {
+      const ephem = ephemGetProduct(req.params.id);
+      const obs = ephemRecordObservation({
+        storeListingId,
+        productId: ephem?._id || req.params.id,
+        price: numericPrice,
+        observedAt: obsDate,
+      });
+      return res.status(201).json({
+        success: true,
+        message: 'Price observation recorded.',
+        data: { observation: obs, isNew: true },
+      });
     }
 
     const listing = await StoreListing.findOne({ _id: storeListingId, productId: req.params.id });

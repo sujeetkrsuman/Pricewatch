@@ -11,6 +11,10 @@ export function isUsingInMemoryDb() {
   return usingInMemory;
 }
 
+export function isDbConnected() {
+  return mongoose.connection.readyState === 1;
+}
+
 export async function connectDatabase() {
   if (mongoose.connection.readyState === 1) {
     isConnected = true;

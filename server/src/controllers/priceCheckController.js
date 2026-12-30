@@ -1,4 +1,5 @@
-import { getDatabaseStatus } from '../config/database.js';
+import { getDatabaseStatus, isDbConnected } from '../config/database.js';
+import { ephemGetStats } from '../services/ephemeralStore.js';
 import { getSchedulerStatus } from '../services/schedulerService.js';
 import { markStaleListings } from '../services/priceService.js';
 import { manualPriceCheck } from '../services/schedulerService.js';
@@ -17,6 +18,36 @@ export async function getPriceCheckStatus(req, res, next) {
     const schedulerStatus = getSchedulerStatus();
     const dbStatus = getDatabaseStatus();
 
+    const providerStatus = Object.fromEntries(
+      Object.entries(providers).map(([key, p]) => [
+        key,
+        { name: p.displayName, configured: p.isConfigured() },
+      ])
+    );
+
+    if (!isDbConnected()) {
+      const eStats = ephemGetStats();
+      return res.json({
+        success: true,
+        data: {
+          database: dbStatus,
+          scheduler: schedulerStatus,
+          providers: providerStatus,
+          email: getEmailStatus(),
+          stats: {
+            totalProducts: eStats.products,
+            totalListings: eStats.listings,
+            totalHistory: eStats.history,
+            totalUsers: 0,
+            staleListings: 0,
+            freshListings: eStats.listings,
+            errorListings: 0,
+          },
+          lastSuccessfulPriceUpdate: null,
+        },
+      });
+    }
+
     const staleCount = await StoreListing.countDocuments({ dataStatus: 'stale' });
     const freshCount = await StoreListing.countDocuments({ dataStatus: 'fresh' });
     const errorCount = await StoreListing.countDocuments({ dataStatus: 'error' });
@@ -31,13 +62,6 @@ export async function getPriceCheckStatus(req, res, next) {
     )
       .sort('-lastSuccessfulCheckAt')
       .lean();
-
-    const providerStatus = Object.fromEntries(
-      Object.entries(providers).map(([key, p]) => [
-        key,
-        { name: p.displayName, configured: p.isConfigured() },
-      ])
-    );
 
     res.json({
       success: true,
@@ -134,6 +158,23 @@ export async function importHistoricalPrices(req, res, next) {
 export async function getDashboardStats(req, res, next) {
   try {
     const userId = req.user._id;
+
+    if (!isDbConnected()) {
+      const { ephemGetTracked } = await import('../services/ephemeralStore.js');
+      const recentTracked = ephemGetTracked(userId).slice(0, 5);
+      return res.json({
+        success: true,
+        data: {
+          stats: {
+            totalTracked: recentTracked.length,
+            activeAlerts: 0,
+            triggeredAlerts: 0,
+            unreadNotifications: 0,
+          },
+          recentTracked,
+        },
+      });
+    }
 
     const [TrackedProduct, PriceAlert, Notification] = await Promise.all([
       import('../models/TrackedProduct.js').then((m) => m.default),

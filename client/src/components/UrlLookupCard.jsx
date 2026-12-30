@@ -29,6 +29,12 @@ export default function UrlLookupCard({ onLookupComplete }) {
       const res = await productsAPI.lookupUrl(payload);
       const result = res.data.data;
 
+      if (result?.product?._id) {
+        try {
+          sessionStorage.setItem(`pw_product_cache_${result.product._id}`, JSON.stringify(result));
+        } catch { /* ignore storage quota */ }
+      }
+
       addToast(res.data.message, result.found || result.listing?.currentPrice != null ? 'success' : 'info');
       if (onLookupComplete) {
         onLookupComplete(result);

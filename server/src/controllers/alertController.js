@@ -3,10 +3,14 @@ import TrackedProduct from '../models/TrackedProduct.js';
 import Notification from '../models/Notification.js';
 import { body } from 'express-validator';
 import { resetAlert } from '../services/alertService.js';
+import { isDbConnected } from '../config/database.js';
 
 // GET /api/alerts
 export async function getAlerts(req, res, next) {
   try {
+    if (!isDbConnected()) {
+      return res.json({ success: true, data: { alerts: [] } });
+    }
     const { status } = req.query;
     const query = { userId: req.user._id };
     if (status) query.status = status;
@@ -117,6 +121,9 @@ export async function resetAlertHandler(req, res, next) {
 // GET /api/notifications
 export async function getNotifications(req, res, next) {
   try {
+    if (!isDbConnected()) {
+      return res.json({ success: true, data: { notifications: [], unreadCount: 0 } });
+    }
     const { unreadOnly } = req.query;
     const query = { userId: req.user._id };
     if (unreadOnly === 'true') query.readAt = null;

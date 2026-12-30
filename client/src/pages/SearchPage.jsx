@@ -127,6 +127,11 @@ export default function SearchPage() {
       try {
         const res = await productsAPI.lookupUrl({ url: trimmed, autoTrack: true });
         const result = res.data.data;
+        if (result?.product?._id) {
+          try {
+            sessionStorage.setItem(`pw_product_cache_${result.product._id}`, JSON.stringify(result));
+          } catch { /* ignore */ }
+        }
         addToast(res.data.message, result.found || result.listing?.currentPrice != null ? 'success' : 'info');
         if (result.listing && result.product) {
           setResults([{ ...result.listing, product: result.product }]);

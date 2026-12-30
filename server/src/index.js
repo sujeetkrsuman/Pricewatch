@@ -93,16 +93,10 @@ app.get('/health', async (req, res) => {
   });
 });
 
-// Ensure MongoDB connection is ready on serverless cold starts
+// Attempt MongoDB connection lazily on serverless (routes gracefully fall back if MONGODB_URI is unset)
 if (isServerless) {
   app.use('/api', async (req, res, next) => {
-    const ok = await connectDatabase();
-    if (!ok) {
-      return res.status(503).json({
-        success: false,
-        message: 'Database is not connected. Set MONGODB_URI in your Vercel Environment Variables.',
-      });
-    }
+    await connectDatabase();
     next();
   });
 }

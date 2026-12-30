@@ -147,6 +147,16 @@ export default function ProductDetailPage() {
   const [obsModal, setObsModal]     = useState(null); // listing for manual price observation
   const [checking, setChecking]   = useState(null);
 
+  const getCachedFallback = () => {
+    if (urlLookupResult?.product?._id === id) return urlLookupResult;
+    try {
+      const raw = sessionStorage.getItem(`pw_product_cache_${id}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+
   const loadProduct = async () => {
     try {
       const [pRes, tRes] = await Promise.allSettled([
@@ -158,12 +168,19 @@ export default function ProductDetailPage() {
         const p = data.product || data;
         setProduct(p);
         setListings(p.listings || data.storeListings || []);
+      } else {
+        const cached = getCachedFallback();
+        if (cached?.product) {
+          setProduct(cached.product);
+          setListings(cached.listing ? [cached.listing] : []);
+          if (cached.trackedProduct) setTracked(cached.trackedProduct);
+        }
       }
       if (tRes.status === 'fulfilled') {
         const d = tRes.value.data.data;
         const list = Array.isArray(d) ? d : (d?.trackedProducts || []);
         const tp = list.find((t) => (t.productId?._id || t.productId || t.product?._id) === id);
-        setTracked(tp || null);
+        if (tp) setTracked(tp);
       }
     } catch (err) {
       addToast(err.message || 'Failed to load product', 'error');
@@ -187,7 +204,17 @@ export default function ProductDetailPage() {
         setHistory([]);
       }
     } catch (err) {
-      setHistError(err.message || 'Failed to load history');
+      const cached = getCachedFallback();
+      if (cached?.listing?.currentPrice != null) {
+        setHistory([{
+          _id: 'cached_obs',
+          price: cached.listing.currentPrice,
+          observedAt: cached.listing.lastSuccessfulCheckAt || cached.listing.updatedAt || new Date().toISOString(),
+        }]);
+        setHistError(null);
+      } else {
+        setHistError(err.message || 'Failed to load history');
+      }
     } finally {
       setHistLoading(false);
     }
