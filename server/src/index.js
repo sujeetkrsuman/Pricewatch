@@ -8,7 +8,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 import { config } from './config/config.js';
-import { connectDatabase, isUsingInMemoryDb, stopDatabase } from './config/database.js';
+import { connectDatabase, getDatabaseStatus, isUsingInMemoryDb, stopDatabase } from './config/database.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
 import { startScheduler } from './services/schedulerService.js';
 import { seedDemoData } from './services/demoDataService.js';
@@ -22,6 +22,7 @@ import alertRoutes from './routes/alerts.js';
 import apiRoutes from './routes/api.js';
 
 const app = express();
+const isServerless = Boolean(process.env.VERCEL);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const clientDistDir = path.resolve(__dirname, '../../client/dist');
 const clientIndexHtml = path.join(clientDistDir, 'index.html');
@@ -79,9 +80,32 @@ app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(cookieParser());
 
 // ─── Health check ─────────────────────────────────────────────────────────── 
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString(), env: config.nodeEnv });
+app.get('/health', async (req, res) => {
+  if (isServerless) {
+    await connectDatabase();
+  }
+  const db = getDatabaseStatus();
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    env: config.nodeEnv,
+    databaseConnected: db.connected,
+  });
 });
+
+// Ensure MongoDB connection is ready on serverless cold starts
+if (isServerless) {
+  app.use('/api', async (req, res, next) => {
+    const ok = await connectDatabase();
+    if (!ok) {
+      return res.status(503).json({
+        success: false,
+        message: 'Database is not connected. Set MONGODB_URI in your Vercel Environment Variables.',
+      });
+    }
+    next();
+  });
+}
 
 // ─── API routes ───────────────────────────────────────────────────────────── 
 app.use('/api/auth', authLimiter, authRoutes);
@@ -90,8 +114,8 @@ app.use('/api/tracked-products', trackedProductRoutes);
 app.use('/api/alerts', alertRoutes);
 app.use('/api', apiRoutes);
 
-// ─── Serve built React frontend in production / single-link deploy ───────────
-if (fs.existsSync(clientIndexHtml)) {
+// ─── Serve built React frontend in standalone production ─────────────────────
+if (!isServerless && fs.existsSync(clientIndexHtml)) {
   app.use(express.static(clientDistDir));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api') || req.path === '/health') {
@@ -105,7 +129,7 @@ if (fs.existsSync(clientIndexHtml)) {
 app.use(notFound);
 app.use(errorHandler);
 
-// ─── Start server ─────────────────────────────────────────────────────────── 
+// ─── Start server (standalone Node process only, skipped on Vercel) ─────────
 async function startServer() {
   console.log('\n🔷 PriceWatch Server Starting...');
   console.log(`   Environment: ${config.nodeEnv}`);
@@ -152,9 +176,11 @@ async function startServer() {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (!isServerless) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
 
 export default app;
